@@ -35,7 +35,9 @@ export function StatusBadge({ status }: { status: string }) {
 }
 
 export function ConfidenceBadge({ value }: { value: string }) {
-  const cls = value === "High" ? "bg-green-50 text-green-700" : value === "Medium" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600";
+  // "High" / "Medium" / "Low", optionally followed by a word ("High fit").
+  const level = value.split(" ")[0];
+  const cls = level === "High" ? "bg-green-50 text-green-700" : level === "Medium" ? "bg-amber-50 text-amber-700" : "bg-slate-100 text-slate-600";
   return <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${cls}`}>{value}</span>;
 }
 

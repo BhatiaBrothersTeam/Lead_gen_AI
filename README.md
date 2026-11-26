@@ -39,11 +39,11 @@ Frontend build: `PORTAL_URL` (where signed-out users are sent) and
 route refuses access.
 
 ```powershell
-.\venv\Scripts\python.exe -m unittest backend.test_lead_division backend.test_access_control backend.test_secret_exposure backend.test_matchmaker_logic backend.test_matchmaker_flow -v
+.\venv\Scripts\python.exe -m unittest backend.test_lead_division backend.test_access_control backend.test_secret_exposure backend.test_matchmaker_logic backend.test_matchmaker_flow backend.test_potential_leads -v
 npm run lint
 ```
 
-`backend.test_matchmaker_flow` runs against the PostgreSQL in `DATABASE_URL`
+`backend.test_matchmaker_flow` and `backend.test_potential_leads` run against the PostgreSQL in `DATABASE_URL`
 (in a throwaway `matchmaker_test` schema) and is skipped when it can't connect.
 
 ## Lead Matchmaker module
@@ -70,6 +70,21 @@ app's Staff Portal sign-in and permissions; there is no separate login.
   retried; unreachable websites, search or AI fall back to the details provided
   and are flagged on the lead. Interrupted analyses resume at startup.
 
+* **Potential leads** (`backend/matchmaker/potential.py`): from each enquiry's
+  products, location and company, finds *other* businesses nearby that are likely
+  to need the same products, with company, website, email, phone, location and why
+  each one matches. Who to look for comes from the company analysis and the
+  catalogue lines' target industries / buyer types (or AI); Serper finds them; AI
+  (or rules) keeps real local buyers and drops directories, "top 10" lists and
+  suppliers of the products. Email and phone are only taken from the company's own
+  website or the search listing, never guessed. Lead Gen's lead validation runs on
+  the results, and duplicates are removed: the enquirer, companies already in Lead
+  Matchmaker or Lead Gen's leads, and repeats (a company found for several enquiries
+  is one potential lead linked to each). Never runs by itself: sales click **Find
+  similar companies** on an analysed enquiry (needs `SERPER_API_KEY`), and can search
+  again later. Shown on the enquiry's page and under **Potential leads**;
+  **Add as prospect** makes it an outbound prospect, researched and matched as usual.
+
 Data lives in the `matchmaker` schema of the same database (created at startup).
 Lead pages have their own address, `/leads/LED-…`, which the website's admin page
 links to. Point the website at this app: `LEADMATCH_API_URL` and
@@ -77,10 +92,10 @@ links to. Point the website at this app: `LEADMATCH_API_URL` and
 
 | Permission | Lead Matchmaker |
 |---|---|
-| `leads.generate` or `leads.save` | open the module, lists, analyses, catalogue |
-| `leads.generate` | add enquiries/prospects, upload, re-analyse |
-| `leads.save` | feedback on suggestions, follow-up status |
-| `leads.export` | CSV export |
+| `leads.generate` or `leads.save` | open the module, lists, analyses, catalogue, potential leads |
+| `leads.generate` | add enquiries/prospects, upload, re-analyse, search for / add potential leads |
+| `leads.save` | feedback on suggestions, follow-up status, dismiss potential leads |
+| `leads.export` | CSV export (leads and potential leads) |
 | `outreach.send_email` | WhatsApp/email drafts, send email |
 | `outreach.manage_templates` | import the product catalogue |
 

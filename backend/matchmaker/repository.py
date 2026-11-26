@@ -338,3 +338,192 @@ async def outreach_history(conn, lead_id: str) -> list[Row]:
     return rows(await conn.fetch(
         f"SELECT * FROM {t('outreach_log')} WHERE lead_id = $1 ORDER BY created_at DESC LIMIT 50", lead_id
     ))
+
+
+# --- potential leads (similar companies found from an enquiry) ----------------
+
+async def recommended_products(conn, lead_id: str) -> list[Row]:
+    """The catalogue lines matched to a lead, with the buyer industries/types the catalogue lists for them."""
+    return rows(await conn.fetch(
+        f"""SELECT p.id, p.name, p.target_industries, p.ideal_buyer_types, d.name AS division_name,
+                   r.recommendation_type, r.feedback
+            FROM {t('recommendations')} r
+            JOIN {t('products')} p ON p.id = r.product_id
+            JOIN {t('divisions')} d ON d.id = p.division_id
+            WHERE r.lead_id = $1
+            ORDER BY (r.recommendation_type = 'primary_requirement') DESC, r.rank NULLS LAST, r.relevance_score DESC""",
+        lead_id,
+    ))
+
+
+def _potential_run(r: Row | None) -> Row | None:
+    if r:
+        r.products = loads(r.products, [])
+        r.queries = loads(r.queries, [])
+        r.stats = loads(r.stats, {})
+    return r
+
+
+async def create_potential_run(conn, lead_id: str, trigger: str, created_by: str | None) -> Row:
+    return _potential_run(row(await conn.fetchrow(
+        f"INSERT INTO {t('potential_runs')} (id, lead_id, trigger, created_by) VALUES ($1,$2,$3,$4) RETURNING *",
+        new_id("PRN"), lead_id, trigger, created_by,
+    )))
+
+
+async def get_potential_run(conn, run_id: str) -> Row | None:
+    return _potential_run(row(await conn.fetchrow(f"SELECT * FROM {t('potential_runs')} WHERE id = $1", run_id)))
+
+
+async def latest_potential_run(conn, lead_id: str) -> Row | None:
+    return _potential_run(row(await conn.fetchrow(
+        f"SELECT * FROM {t('potential_runs')} WHERE lead_id = $1 ORDER BY created_at DESC LIMIT 1", lead_id
+    )))
+
+
+async def update_potential_run(conn, run_id: str, **fields) -> None:
+    json_cols = {"products", "queries", "stats"}
+    sets, params = [], [run_id]
+    for key, value in fields.items():
+        params.append(json.dumps(value) if key in json_cols else value)
+        sets.append(f"{key} = ${len(params)}" + ("::jsonb" if key in json_cols else ""))
+    if fields.get("status") in {"completed", "failed"}:
+        sets.append("finished_at = now()")
+    await conn.execute(f"UPDATE {t('potential_runs')} SET {', '.join(sets)} WHERE id = $1", *params)
+
+
+async def fail_interrupted_potential_runs(conn) -> int:
+    """Runs a restart cut short are marked failed (sales can run them again) rather than re-run unasked."""
+    done = await conn.execute(
+        f"""UPDATE {t('potential_runs')} SET status = 'failed', finished_at = now(),
+                error_message = 'Interrupted by a server restart. Run the search again.'
+            WHERE status IN ('pending', 'running')"""
+    )
+    return int(done.split()[-1])
+
+
+async def get_potential_lead(conn, potential_id: str) -> Row | None:
+    return row(await conn.fetchrow(f"SELECT * FROM {t('potential_leads')} WHERE id = $1", potential_id))
+
+
+async def potential_lead_by_domain(conn, domain: str) -> Row | None:
+    return row(await conn.fetchrow(f"SELECT * FROM {t('potential_leads')} WHERE website_domain = $1", domain))
+
+
+async def save_potential_lead(conn, item: dict, lead_id: str, run_id: str) -> tuple[Row, bool]:
+    """Insert the business once (by website domain) and link it to the enquiry it was found for.
+
+    Returns (potential lead, created). A business already suggested keeps its
+    row and status; missing contact details are filled in, never overwritten."""
+    created = row(await conn.fetchrow(
+        f"""INSERT INTO {t('potential_leads')} (id, company_name, name_normalized, website, website_domain, email,
+                email_source, phone, phone_source, city, country, business_type)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+            ON CONFLICT (website_domain) DO NOTHING RETURNING *""",
+        new_id("PTL"), item["company"], normalize_company(item["company"]), item["website"], item["domain"],
+        item.get("email") or None, item.get("email_source"), item.get("phone") or None, item.get("phone_source"),
+        item.get("city"), item.get("country"), item.get("business_type"),
+    ))
+    potential = created or row(await conn.fetchrow(
+        f"""UPDATE {t('potential_leads')} SET
+                email_source = CASE WHEN email IS NULL AND $2::text IS NOT NULL THEN $3 ELSE email_source END,
+                email = COALESCE(email, $2),
+                phone_source = CASE WHEN phone IS NULL AND $4::text IS NOT NULL THEN $5 ELSE phone_source END,
+                phone = COALESCE(phone, $4),
+                city = COALESCE(city, $6), country = COALESCE(country, $7), business_type = COALESCE(business_type, $8),
+                updated_at = now()
+            WHERE website_domain = $1 RETURNING *""",
+        item["domain"], item.get("email") or None, item.get("email_source"), item.get("phone") or None,
+        item.get("phone_source"), item.get("city"), item.get("country"), item.get("business_type"),
+    ))
+    await conn.execute(
+        f"""INSERT INTO {t('potential_lead_sources')} (potential_lead_id, lead_id, run_id, match_reason, matched_products, fit, query)
+            VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)
+            ON CONFLICT (potential_lead_id, lead_id) DO UPDATE SET run_id = EXCLUDED.run_id,
+                match_reason = EXCLUDED.match_reason, matched_products = EXCLUDED.matched_products,
+                fit = EXCLUDED.fit, query = EXCLUDED.query, updated_at = now()""",
+        potential.id, lead_id, run_id, item.get("match_reason"), json.dumps(item.get("matched_products") or []),
+        item.get("fit"), item.get("query"),
+    )
+    return potential, created is not None
+
+
+def _potential_columns() -> str:
+    return f"""pl.*, s.lead_id AS source_lead_id, s.match_reason, s.matched_products, s.fit, s.query,
+        s.updated_at AS found_at,
+        (SELECT count(*) FROM {t('potential_lead_sources')} o WHERE o.potential_lead_id = pl.id) - 1 AS other_enquiries"""
+
+
+def _potential_rows(records) -> list[Row]:
+    out = rows(records)
+    for r in out:
+        r.matched_products = loads(r.matched_products, [])
+    return out
+
+
+async def potential_leads_for_lead(conn, lead_id: str) -> list[Row]:
+    """The businesses found for one enquiry: best fits with contact details first, dismissed last."""
+    return _potential_rows(await conn.fetch(
+        f"""SELECT {_potential_columns()} FROM {t('potential_lead_sources')} s
+            JOIN {t('potential_leads')} pl ON pl.id = s.potential_lead_id
+            WHERE s.lead_id = $1
+            ORDER BY (pl.status = 'dismissed'), CASE s.fit WHEN 'High' THEN 0 WHEN 'Medium' THEN 1 ELSE 2 END,
+                     (pl.email IS NULL)::int + (pl.phone IS NULL)::int, pl.company_name""",
+        lead_id,
+    ))
+
+
+async def list_potential_leads(conn, status: str | None, q: str | None, page: int, page_size: int) -> tuple[list[Row], int]:
+    """Every potential lead once, with the latest enquiry it was found for (and how many others)."""
+    where, params = [], []
+    if status:
+        params.append(status)
+        where.append(f"pl.status = ${len(params)}")
+    if q:
+        params.append(f"%{q.strip()}%")
+        n = len(params)
+        where.append(
+            f"(pl.company_name ILIKE ${n} OR pl.website_domain ILIKE ${n} OR pl.city ILIKE ${n} OR pl.business_type ILIKE ${n} "
+            f"OR s.match_reason ILIKE ${n} OR c.name ILIKE ${n} OR l.id ILIKE ${n})"
+        )
+    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    base = f"""FROM {t('potential_leads')} pl
+        JOIN LATERAL (SELECT * FROM {t('potential_lead_sources')} x WHERE x.potential_lead_id = pl.id
+                      ORDER BY x.updated_at DESC LIMIT 1) s ON true
+        JOIN {t('leads')} l ON l.id = s.lead_id
+        JOIN {t('companies')} c ON c.id = l.company_id
+        {clause}"""
+    total = await conn.fetchval(f"SELECT count(*) {base}", *params)
+    params += [page_size, (page - 1) * page_size]
+    items = _potential_rows(await conn.fetch(
+        f"""SELECT {_potential_columns()}, c.name AS source_company_name, l.interested_product AS source_product
+            {base} ORDER BY pl.created_at DESC, pl.company_name LIMIT ${len(params) - 1} OFFSET ${len(params)}""",
+        *params,
+    ))
+    return items, total
+
+
+async def set_potential_status(conn, potential_id: str, status: str, user: str | None, prospect_lead_id: str | None = None) -> Row | None:
+    return row(await conn.fetchrow(
+        f"""UPDATE {t('potential_leads')} SET status = $2, status_by = $3,
+                prospect_lead_id = COALESCE($4, prospect_lead_id), updated_at = now()
+            WHERE id = $1 RETURNING *""",
+        potential_id, status, user, prospect_lead_id,
+    ))
+
+
+async def lead_gen_lead_id(conn, company: str | None, domain: str | None) -> int | None:
+    """A matching lead in Lead Gen's own leads table (public.leads), by company name or website domain."""
+    if not (company or domain):
+        return None
+    try:
+        return await conn.fetchval(
+            r"""SELECT id FROM public.leads
+                WHERE ($1::text IS NOT NULL AND lower(trim(company)) = lower(trim($1)))
+                   OR ($2::text IS NOT NULL AND split_part(regexp_replace(lower(coalesce(website, '')),
+                        '^(https?://)?(www\.)?', ''), '/', 1) = $2)
+                LIMIT 1""",
+            company, domain,
+        )
+    except Exception:  # noqa: BLE001 -- Lead Gen's table being unavailable must not stop the search
+        return None

@@ -265,6 +265,63 @@ async def initialize_matchmaker_tables() -> None:
             await conn.execute(f"ALTER TABLE {s}.recommendations ADD COLUMN IF NOT EXISTS rank int")
             await conn.execute(f"ALTER TABLE {s}.research ADD COLUMN IF NOT EXISTS found_website text")
             await conn.execute(f"CREATE INDEX IF NOT EXISTS ix_mm_rec_lead ON {s}.recommendations (lead_id)")
+            # Potential leads: other businesses like an enquirer, near it, that
+            # are likely to need the same products (see potential.py). One row
+            # per business (website domain); each enquiry it was found for is a
+            # potential_lead_sources row with its own reason.
+            await conn.execute(f"""
+                CREATE TABLE IF NOT EXISTS {s}.potential_runs (
+                    id text PRIMARY KEY,
+                    lead_id text NOT NULL REFERENCES {s}.leads(id) ON DELETE CASCADE,
+                    status text NOT NULL DEFAULT 'pending',
+                    trigger text,
+                    method text,
+                    location text,
+                    buyer_profile text,
+                    products jsonb,
+                    queries jsonb,
+                    stats jsonb,
+                    error_message text,
+                    created_by text,
+                    created_at timestamptz NOT NULL DEFAULT now(),
+                    finished_at timestamptz
+                )""")
+            await conn.execute(f"CREATE INDEX IF NOT EXISTS ix_mm_potential_run_lead ON {s}.potential_runs (lead_id, created_at DESC)")
+            await conn.execute(f"""
+                CREATE TABLE IF NOT EXISTS {s}.potential_leads (
+                    id text PRIMARY KEY,
+                    company_name text NOT NULL,
+                    name_normalized text NOT NULL,
+                    website text NOT NULL,
+                    website_domain text NOT NULL UNIQUE,
+                    email text,
+                    email_source text,
+                    phone text,
+                    phone_source text,
+                    city text,
+                    country text,
+                    business_type text,
+                    status text NOT NULL DEFAULT 'new',
+                    prospect_lead_id text REFERENCES {s}.leads(id) ON DELETE SET NULL,
+                    status_by text,
+                    created_at timestamptz NOT NULL DEFAULT now(),
+                    updated_at timestamptz NOT NULL DEFAULT now()
+                )""")
+            await conn.execute(f"CREATE INDEX IF NOT EXISTS ix_mm_potential_status ON {s}.potential_leads (status, created_at DESC)")
+            await conn.execute(f"""
+                CREATE TABLE IF NOT EXISTS {s}.potential_lead_sources (
+                    potential_lead_id text NOT NULL REFERENCES {s}.potential_leads(id) ON DELETE CASCADE,
+                    lead_id text NOT NULL REFERENCES {s}.leads(id) ON DELETE CASCADE,
+                    run_id text REFERENCES {s}.potential_runs(id) ON DELETE SET NULL,
+                    match_reason text,
+                    matched_products jsonb,
+                    fit text,
+                    query text,
+                    created_at timestamptz NOT NULL DEFAULT now(),
+                    updated_at timestamptz NOT NULL DEFAULT now(),
+                    PRIMARY KEY (potential_lead_id, lead_id)
+                )""")
+            await conn.execute(f"CREATE INDEX IF NOT EXISTS ix_mm_potential_source_lead ON {s}.potential_lead_sources (lead_id)")
             await conn.execute(f"""
                 CREATE TABLE IF NOT EXISTS {s}.outreach_log (
                     id text PRIMARY KEY,

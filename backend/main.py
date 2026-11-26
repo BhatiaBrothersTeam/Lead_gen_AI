@@ -18,6 +18,8 @@ from backend.api.routes.leads import router as leads_router
 from backend.api.routes.auth import router as auth_router
 from backend.matchmaker.db import initialize_matchmaker_tables
 from backend.matchmaker.jobs import resume_unfinished
+from backend.matchmaker.potential import fail_interrupted as fail_interrupted_potential_searches
+from backend.matchmaker.potential_routes import router as potential_leads_router
 from backend.matchmaker.routes import router as matchmaker_router
 
 # Setup logging
@@ -55,6 +57,7 @@ async def lifespan(app: FastAPI):
         # restart interrupted. A failure here must not stop Lead Gen itself.
         try:
             await initialize_matchmaker_tables()
+            await fail_interrupted_potential_searches()
             await resume_unfinished()
         except Exception as err:
             logger.error(f"Error initializing Lead Matchmaker tables: {type(err).__name__}: {err}")
@@ -92,6 +95,7 @@ app.add_middleware(
 app.include_router(leads_router)
 app.include_router(auth_router)
 app.include_router(matchmaker_router)
+app.include_router(potential_leads_router)
 
 # Healthcheck
 @app.get("/health")

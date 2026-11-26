@@ -1,15 +1,16 @@
 import * as React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Boxes, Download, FileSpreadsheet, Inbox, LayoutGrid, Loader2, Plus, Search, Target, Upload } from "lucide-react";
+import { Boxes, Download, FileSpreadsheet, Inbox, LayoutGrid, Loader2, Plus, Search, Target, Telescope, Upload } from "lucide-react";
 import { useCan } from "../../auth/permissions";
 import { download, formatDate, mm, upload } from "./api";
 import { InboundForm, ProspectForm, UploadProspects } from "./Forms";
 import { LeadDetail } from "./LeadDetail";
 import { LeadList } from "./LeadList";
+import { PotentialLeadsList } from "./PotentialLeads";
 import { Empty, Panel, StatusBadge, Warning, inputCls, primaryBtn, secondaryBtn } from "./ui";
 
-type View = "overview" | "inbound" | "outbound" | "catalogue";
+type View = "overview" | "inbound" | "potential" | "outbound" | "catalogue";
 
 /** Path of a lead's page, e.g. /leads/LED-3F9A0C1B2D4E (the website links here). */
 export function leadIdFromPath(pathname: string): string | null {
@@ -188,6 +189,7 @@ export function LeadMatchmaker({ initialLeadId }: { initialLeadId?: string | nul
   const tabs: { key: View; label: string; icon: React.ReactNode }[] = [
     { key: "overview", label: "Overview", icon: <LayoutGrid className="w-4 h-4" /> },
     { key: "inbound", label: "Inbound enquiries", icon: <Inbox className="w-4 h-4" /> },
+    { key: "potential", label: "Potential leads", icon: <Telescope className="w-4 h-4" /> },
     { key: "outbound", label: "Outbound prospects", icon: <Target className="w-4 h-4" /> },
     { key: "catalogue", label: "Catalogue", icon: <Boxes className="w-4 h-4" /> },
   ];
@@ -223,11 +225,13 @@ export function LeadMatchmaker({ initialLeadId }: { initialLeadId?: string | nul
       )}
 
       {leadId ? (
-        <LeadDetail leadId={leadId} onBack={() => { setLeadId(null); setRefreshKey((k) => k + 1); }} />
+        <LeadDetail key={leadId} leadId={leadId} onOpen={open} onBack={() => { setLeadId(null); setRefreshKey((k) => k + 1); }} />
       ) : view === "overview" ? (
         <Overview onOpen={open} go={setView} />
       ) : view === "catalogue" ? (
         <Catalogue />
+      ) : view === "potential" ? (
+        <PotentialLeadsList onOpen={open} />
       ) : (
         <LeadList key={view} type={view} onOpen={open} refreshKey={refreshKey} />
       )}

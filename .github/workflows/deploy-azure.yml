@@ -64,6 +64,7 @@ jobs:
             backend.test_secret_exposure \
             backend.test_matchmaker_logic \
             backend.test_matchmaker_flow \
+            backend.test_potential_leads \
             -v
 
       # 8. Build React frontend

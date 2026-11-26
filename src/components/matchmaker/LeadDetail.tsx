@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useCan } from "../../auth/permissions";
 import { formatDate, mm } from "./api";
+import { PotentialLeadsPanel } from "./PotentialLeads";
 import { ConfidenceBadge, Empty, Panel, StatusBadge, Warning, inputCls, primaryBtn, secondaryBtn } from "./ui";
 
 const FOLLOW_UP = [
@@ -194,7 +195,8 @@ function Outreach({ detail, selected, onSent }: { detail: any; selected: string[
   );
 }
 
-export function LeadDetail({ leadId, onBack }: { leadId: string; onBack: () => void }) {
+// Keyed by lead id where used, so drafts and selections don't carry over when one lead opens another.
+export function LeadDetail({ leadId, onBack, onOpen }: { key?: string; leadId: string; onBack: () => void; onOpen: (id: string) => void }) {
   const can = useCan();
   const [detail, setDetail] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -405,6 +407,10 @@ export function LeadDetail({ leadId, onBack }: { leadId: string; onBack: () => v
       </Panel>
 
       {can("outreach.send_email") && <Outreach detail={detail} selected={selected} onSent={load} />}
+
+      {inbound && (
+        <PotentialLeadsPanel leadId={lead.id} leadState={`${lead.status}-${detail.queued ? "queued" : "idle"}`} onOpen={onOpen} />
+      )}
 
       {detail.outreach.length > 0 && (
         <Panel title="Outreach history">
