@@ -23,6 +23,10 @@ export type AppTab = "generate" | "outreach" | "matchmaker";
 
 // A link to one Lead Matchmaker lead (/leads/LED-…), e.g. from the website's admin page.
 const initialLeadId = leadIdFromPath(window.location.pathname);
+// Read before anything rewrites the address (the tab effect below resets it to
+// "/" while sign-in is still being checked), so a signed-out visitor comes back
+// to the page they opened.
+const initialPath = window.location.pathname;
 
 export default function App() {
   // --- Staff Portal SSO session ---------------------------------------
@@ -71,7 +75,7 @@ export default function App() {
       } catch {
         // Come back to the same page (e.g. a lead link) after signing in.
         try {
-          if (window.location.pathname !== "/") sessionStorage.setItem("lga_return_to", window.location.pathname);
+          if (initialPath !== "/") sessionStorage.setItem("lga_return_to", initialPath);
         } catch {
           /* storage unavailable: land on the home page instead */
         }
