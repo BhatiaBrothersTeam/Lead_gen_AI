@@ -48,7 +48,7 @@ from .db import Row, jsonable, loads, new_id, t
 from .excel import build_catalogue_template, build_outbound_template, import_catalogue, parse_outbound_file
 from .outreach import build_draft, international_number, personalize, requested_items
 from .schemas import DraftIn, EnquiryIn, FeedbackIn, FollowUpIn, ProspectIn, SendEmailIn, WhatsAppLogIn
-from .utils import digits_only, email_domain, normalize_company, normalize_domain
+from .utils import digits_only, email_domain, normalize_company, normalize_domain, search_terms
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -815,9 +815,14 @@ async def catalogue(q: Optional[str] = Query(None, max_length=200), include_inac
     pool = await _pool()
     async with pool.acquire() as conn:
         params, where = [], [] if include_inactive else ["p.is_active", "d.is_active"]
-        if q:
-            params.append(f"%{q.strip()}%")
-            where.append(f"(p.name ILIKE $1 OR d.name ILIKE $1 OR p.target_industries ILIKE $1 OR p.applications ILIKE $1)")
+        # Every word must appear somewhere; stems let "battery" find "Batteries".
+        terms = search_terms(q) if q else []
+        if q and q.strip() and not terms:  # e.g. only Arabic text: search it as typed
+            terms = [re.sub(r"([\\%_])", r"\\\1", q.strip())]
+        for term in terms:
+            params.append(f"%{term}%")
+            n = len(params)
+            where.append(f"(p.name ILIKE ${n} OR d.name ILIKE ${n} OR p.target_industries ILIKE ${n} OR p.applications ILIKE ${n})")
         clause = ("WHERE " + " AND ".join(where)) if where else ""
         items = await conn.fetch(
             f"""SELECT p.id, p.name, p.category, p.applications, p.target_industries, p.service_area, p.is_active,

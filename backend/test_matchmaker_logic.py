@@ -4,8 +4,11 @@ phone numbers, Excel parsing and the website-fetch safety check.
 
     .\\venv\\Scripts\\python.exe -m unittest backend.test_matchmaker_logic -v
 """
+import asyncio
 import io
+import os
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from openpyxl import Workbook
 
@@ -13,7 +16,8 @@ from backend.matchmaker.db import Row
 from backend.matchmaker.excel import parse_outbound_file
 from backend.matchmaker.matching import match_products
 from backend.matchmaker.outreach import build_draft, international_number, requested_items
-from backend.matchmaker.research import heuristic_profile, is_public_url
+from backend.matchmaker.research import find_website, heuristic_profile, is_public_url, searchable_name
+from backend.matchmaker.utils import search_terms
 
 
 def product(pid, name, division, industries="", applications="", description="", area="United Arab Emirates", exclusions=None):
@@ -176,6 +180,61 @@ class ResearchSafetyTests(unittest.TestCase):
         for url in ("http://localhost/", "http://127.0.0.1/admin", "http://169.254.169.254/latest", "http://10.0.0.5/",
                     "file:///etc/passwd", "http://example.com:8080/"):
             self.assertFalse(is_public_url(url), url)
+
+    def find(self, name, results):
+        with patch.dict(os.environ, {"SERPER_API_KEY": "k"}), \
+                patch("backend.matchmaker.research.serper_search", AsyncMock(return_value=results)) as searched:
+            site, _ = asyncio.run(find_website(name, "United Arab Emirates"))
+        return site, searched.await_count
+
+    def test_website_search_only_accepts_a_result_that_names_the_company(self):
+        # A title only in Chinese or Arabic leaves nothing to compare: not proof of a match.
+        self.assertEqual(self.find("Gulf Garage", [
+            {"title": "全球代理商", "url": "https://wittmann-group.com.tw/agents"},
+            {"title": "مؤسسة النور للتجارة", "url": "https://alnoor-trading.ae"},
+        ]), (None, 1))
+        # "Al-Futtaim Group" must not be cut to "Al" and match any "Al ..." company.
+        self.assertEqual(self.find("Al Noor Trading", [{"title": "Al-Futtaim Group | Home", "url": "https://alfuttaim.com"}]), (None, 1))
+        # The company's own site still matches by title or by domain.
+        self.assertEqual(self.find("Gulf Garage", [{"title": "Gulf Garage LLC - Car Service Dubai", "url": "https://www.gulf-garage.ae/"}])[0],
+                         "https://gulf-garage.ae")
+        self.assertEqual(self.find("Max Garage", [{"title": "Home | Car repair Dubai", "url": "https://maxgarage.ae"}])[0],
+                         "https://maxgarage.ae")
+        self.assertEqual(self.find("Al-Futtaim Motors", [{"title": "Al-Futtaim Motors: Toyota & Lexus", "url": "https://x.example"}])[0],
+                         "https://x.example")
+        self.assertEqual(self.find("Galadari Brothers", [{"title": "Galadari Brothers | About us", "url": "https://galadari.com/about-us"}])[0],
+                         "https://galadari.com")
+
+    def test_directory_and_listing_pages_are_not_the_company_site(self):
+        # Their titles carry the company's name, but the address is a listing, not its own site.
+        self.assertEqual(self.find("Galadari Brothers", [
+            {"title": "Galadari Brothers — BrandPedia", "url": "https://brand.com/brandpedia/galadari-brothers"},
+            {"title": "Galadari Brothers Company Llc - to Dubai", "url": "https://ae.kompass.com/c/galadari-brothers-company-llc/ae405150/"},
+        ])[0], None)
+        self.assertEqual(self.find("Al Noor Trading", [
+            {"title": "Burj Al Noor Trading Co. Map - Shop - Dubai", "url": "https://mapcarta.com/N4940660416"},
+        ])[0], None)
+        # A domain made of the name's initials, when the title names it.
+        self.assertEqual(self.find("Dubai Municipality", [
+            {"title": "Dubai Municipality Head Office - Contact Us", "url": "https://www.dm.gov.ae/contact/dubai-municipality-head-office/"},
+        ])[0], "https://dm.gov.ae")
+        self.assertEqual(self.find("Dubai Municipality", [{"title": "Contact Us", "url": "https://www.dm.gov.ae/contact/"}])[0], None)
+        # A home page with the name in its title is accepted, also in a language folder.
+        for url in ("https://toyota.ae/", "https://toyota.ae/en", "https://toyota.ae/ar-ae/home"):
+            self.assertEqual(self.find("Al-Futtaim Motors", [{"title": "Al-Futtaim Motors | Toyota", "url": url}])[0],
+                             "https://toyota.ae", url)
+
+    def test_phone_numbers_and_emails_are_not_searched_as_company_names(self):
+        for name in ("+971 50 999 8877", "buyer@gmail.com", "", None):
+            self.assertFalse(searchable_name(name), name)
+            self.assertEqual(self.find(name, [{"title": "Anything", "url": "https://anything.example"}]), (None, 0))
+        self.assertTrue(searchable_name("3M Gulf"))
+
+    def test_search_terms_match_singular_and_plural(self):
+        self.assertEqual(search_terms("battery"), search_terms("Batteries"))
+        self.assertEqual(search_terms("LED bulbs"), ["led", "bulb"])
+        self.assertEqual(search_terms("boxes, glass; oils"), ["box", "glass", "oil"])
+        self.assertEqual(search_terms("مصابيح"), [])
 
     def test_heuristic_profile_without_website(self):
         p = heuristic_profile(company(name="Gulf Garage", description="Car repair workshop and fleet maintenance"), "")

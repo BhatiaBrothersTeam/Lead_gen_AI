@@ -46,6 +46,25 @@ def names_compatible(a: str | None, b: str | None) -> bool:
     return len(ta & tb) / len(ta | tb) >= 0.5
 
 
+def search_terms(text: str | None, limit: int = 6) -> list[str]:
+    """Words of a search box entry, each cut to a stem so singular and plural
+    both match as substrings: "battery" and "batteries" -> "batter",
+    "bulbs" -> "bulb", "boxes" -> "box", "industry" -> "industr"."""
+    out: list[str] = []
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if len(w) > 4 and w.endswith("ies"):
+            w = w[:-3]
+        elif len(w) > 3 and w.endswith("y"):
+            w = w[:-1]
+        elif len(w) > 4 and w.endswith(("ches", "shes", "sses", "xes")):
+            w = w[:-2]
+        elif len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if w not in out:
+            out.append(w)
+    return out[:limit]
+
+
 def normalize_domain(url_or_domain: str | None) -> str | None:
     if not url_or_domain:
         return None

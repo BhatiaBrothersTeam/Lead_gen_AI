@@ -32,7 +32,7 @@ import httpx
 from backend.services.ai_client import AIUnavailable, complete_json
 from backend.services.company_discovery import serper_search
 
-from .utils import names_compatible, normalize_domain
+from .utils import names_compatible, normalize_company, normalize_domain
 
 logger = logging.getLogger(__name__)
 
@@ -189,10 +189,65 @@ def _read_site(website: str) -> tuple[str, list[str]]:
     return " ".join(texts)[:16000], sources
 
 
+def searchable_name(name: str | None) -> bool:
+    """Whether a company name is worth a web search: it has letters and is not
+    an email address or phone number (enquiries without a company name are
+    filed under the email or phone)."""
+    if not name or "@" in name:
+        return False
+    return bool(re.search(r"[a-z]", normalize_company(name)))
+
+
+def _names_company(name: str, candidate: str) -> bool:
+    """Whether a search result's title or domain names this company. A
+    candidate with nothing comparable left (a title only in Arabic or Chinese,
+    say) proves nothing, so it is not a match."""
+    return bool(normalize_company(candidate)) and names_compatible(name, candidate)
+
+
+def _title_name(title: str) -> str:
+    """The part of a page title before "|", ":", " - " or " – " ("Max Garage | Car Service"
+    -> "Max Garage"). Hyphens inside a name ("Al-Futtaim") are kept."""
+    return re.split(r"\s*[|:]\s*|\s+[-–—]\s+", title or "", maxsplit=1)[0]
+
+
+# Words too common in company names to tie a domain to one business.
+_GENERIC_NAME_WORDS = {
+    "trading", "group", "general", "services", "service", "international", "enterprises", "enterprise",
+    "industries", "industrial", "brothers", "sons", "motors", "auto", "automotive", "garage", "holding",
+    "holdings", "global", "solutions", "technical", "contracting", "middle", "east", "gulf", "emirates",
+    "dubai", "sharjah", "dhabi", "arabia", "the", "and",
+}
+# A site's home page: "/", "/en", "/ar-ae/", "/home", "/en/index.html".
+_HOME_PATH = re.compile(r"^/?(?:[a-z]{2}(?:[-_][a-z]{2})?(?:/|$))?(?:(?:home|index(?:\.[a-z]+)?)/?)?$", re.I)
+
+
+def _own_site(name: str, url: str, title: str) -> bool:
+    """Whether a search result is plausibly the company's own website."""
+    domain = normalize_domain(url) or ""
+    if _names_company(name, domain.split(".")[0].replace("-", " ")):
+        return True
+    if not _names_company(name, _title_name(title)):
+        return False
+    # The title names the company, but directory and listing pages do too
+    # (kompass, mapcarta, brand pages): the address must look like its own
+    # site as well, by a distinctive name word in the domain, the name's
+    # initials as the domain (dm.gov.ae for Dubai Municipality) or a home page.
+    compact = re.sub(r"[^a-z0-9]", "", domain)
+    words = normalize_company(name).split()
+    distinctive = [w for w in words if len(w) >= 4 and w not in _GENERIC_NAME_WORDS]
+    if any(w in compact for w in distinctive):
+        return True
+    initials = "".join(w[0] for w in words)
+    if len(initials) >= 2 and domain.split(".")[0] == initials:
+        return True
+    return bool(_HOME_PATH.match(urlparse(url).path or "/"))
+
+
 async def find_website(name: str, country: str | None) -> tuple[str | None, list[dict]]:
     """Search for the company's own site. Returns (website or None, search snippets)."""
     api_key = os.getenv("SERPER_API_KEY") or ""
-    if not api_key or not name:
+    if not api_key or not searchable_name(name):
         return None, []
     results = await serper_search(f"{name} {country or ''}".strip(), api_key)
     for res in results[:8]:
@@ -200,9 +255,7 @@ async def find_website(name: str, country: str | None) -> tuple[str | None, list
         host = (urlparse(url).hostname or "").lower()
         if not host or any(d in host for d in DIRECTORY_HOSTS):
             continue
-        # Only accept a result whose title or domain plausibly names this company.
-        domain_words = (normalize_domain(url) or "").split(".")[0].replace("-", " ")
-        if names_compatible(name, res.get("title", "").split("|")[0].split("-")[0]) or names_compatible(name, domain_words):
+        if _own_site(name, url, res.get("title", "")):
             return f"https://{normalize_domain(url)}", results[:5]
     return None, results[:5]
 

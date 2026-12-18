@@ -238,6 +238,17 @@ class MatchmakerFlowTests(unittest.TestCase):
         self.assertIn("Brake Cleaners", names)
         self.assertNotIn("Retired Line", names)
 
+        def search(q):
+            return sorted(p["name"] for p in self.client.get("/api/matchmaker/catalogue", params={"q": q}).json()["items"])
+
+        # Singular and plural find the same lines; every word must match somewhere.
+        self.assertEqual(search("battery"), ["AA Batteries", "AAA Batteries"])
+        self.assertEqual(search("Batteries"), ["AA Batteries", "AAA Batteries"])
+        self.assertEqual(search("brake cleaner"), ["Brake Cleaners"])
+        self.assertEqual(search("warehouse light"), ["LED High Bay Lighting"])
+        self.assertEqual(search("battery warehouse"), [])
+        self.assertEqual(search("مصابيح"), [])  # no Latin words: searched as typed, no error
+
     def test_03_website_endpoint_requires_the_shared_key(self):
         self.assertEqual(self.website(website_payload(), key=None).status_code, 401)
         self.assertEqual(self.website(website_payload(), key="wrong").status_code, 401)
