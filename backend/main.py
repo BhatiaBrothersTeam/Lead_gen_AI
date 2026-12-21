@@ -1,3 +1,4 @@
+import asyncio
 import os
 import logging
 from contextlib import asynccontextmanager
@@ -36,16 +37,17 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing PostgreSQL pool...")
     # An unreachable database must not stop the whole app from starting: the
     # SPA, SSO sign-in and /health still work, and /health reports the
-    # database as down. Routes that need the pool fail on their own.
-    db_ready = False
-    try:
-        await init_db_pool(dsn=dsn)
-        db_ready = True
-    except Exception as err:
-        # The error type only: a connection error message can echo the host.
-        logger.error(f"Could not connect to PostgreSQL ({type(err).__name__}). Check DATABASE_URL.")
+    # database as down. A background task keeps retrying, so the app recovers
+    # by itself once the database is reachable (firewall rule added, server
+    # woken up) instead of staying "degraded" until someone restarts it.
+    async def connect_and_prepare() -> bool:
+        try:
+            await init_db_pool(dsn=dsn)
+        except Exception as err:
+            # The error type only: a connection error message can echo the host.
+            logger.error(f"Could not connect to PostgreSQL ({type(err).__name__}). Check DATABASE_URL and the database firewall.")
+            return False
 
-    if db_ready:
         logger.info("Initializing database schemas...")
         try:
             await initialize_tables()
@@ -61,9 +63,24 @@ async def lifespan(app: FastAPI):
             await resume_unfinished()
         except Exception as err:
             logger.error(f"Error initializing Lead Matchmaker tables: {type(err).__name__}: {err}")
+        return True
+
+    async def keep_trying() -> None:
+        delay = 10
+        while not await connect_and_prepare():
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 120)
+        logger.info("PostgreSQL is connected.")
+
+    retry_task = None
+    if not await connect_and_prepare():
+        retry_task = asyncio.create_task(keep_trying())
 
     yield
-    
+
+    if retry_task is not None:
+        retry_task.cancel()
+
     # Shutdown: Close DB Pool
     logger.info("Closing PostgreSQL pool...")
     await close_db_pool()
