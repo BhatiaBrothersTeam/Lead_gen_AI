@@ -2,6 +2,8 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import HTTPException
+
 from backend.api.routes import leads as routes
 from backend.models.lead_models import GenerateLeadsInput, Lead, LeadsRequest
 from backend.services import database
@@ -33,19 +35,8 @@ class LeadDivisionTests(unittest.IsolatedAsyncioTestCase):
             statements,
         )
 
-    async def test_direct_save_normalizes_division(self):
-        for raw_division, expected in [(" ISD ", "ISD"), (None, "Not Specified"), ("  ", "Not Specified")]:
-            with self.subTest(division=raw_division):
-                self.conn.fetchrow.return_value = {"id": 1, "division": expected}
-                result = await database.save_leads_directly([{"division": raw_division}])
-                query, *params = self.conn.fetchrow.call_args.args
-                self.assertIn("division, verified", query)
-                self.assertEqual(len(params), 12)
-                self.assertEqual(params[-1], expected)
-                self.assertEqual(result["leads"][0]["division"], expected)
-
     async def test_generation_insert_and_match_include_division(self):
-        for raw_division, expected in [(" Auto Division ", "Auto Division"), ("", "Not Specified")]:
+        for raw_division, expected in [(" Auto Division ", "Auto Division"), (None, "Not Specified"), ("  ", "Not Specified")]:
             with self.subTest(division=raw_division):
                 self.conn.fetchrow.reset_mock()
                 self.conn.fetchrow.side_effect = [None, {"id": 1, "division": expected}]
@@ -100,14 +91,50 @@ class LeadDivisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(events[-1]["stats"], {"totalFound": 1})
 
     async def test_manual_save_inserts_generated_leads(self):
-        self.conn.fetchrow.return_value = {"id": 1, "company": "Example", "division": "ISD"}
-        request = LeadsRequest(leads=[Lead(company="Example", division="ISD")])
-        with patch.object(routes, "_log_activity"):
-            result = await routes.save_leads(request, MagicMock())
+        self.conn.fetchrow.side_effect = [None, {"id": 1, "company": "Example", "division": "ISD"}]
+        result, log = await self.save(Lead(company="Example", division="ISD"))
 
         self.assertIn("INSERT INTO public.leads", self.conn.fetchrow.await_args.args[0])
         self.assertEqual(result["count"], 1)
+        self.assertEqual(result["newLeadsAdded"], 1)
         self.assertEqual(result["leads"][0]["id"], 1)
+        self.assertEqual(log.call_args.args[1], "lead.created")
+        self.assertEqual(log.call_args.kwargs["entity_id"], 1)
+
+    async def save(self, *leads):
+        with patch.object(routes, "_log_activity") as log:
+            return await routes.save_leads(LeadsRequest(leads=list(leads)), MagicMock()), log
+
+    async def test_manual_save_does_not_add_an_existing_lead_again(self):
+        self.conn.fetchrow.return_value = {"id": 7, "company": "Example", "division": "ISD"}
+        result, log = await self.save(Lead(company="Example", division="ISD"))
+
+        self.conn.fetchrow.assert_awaited_once()  # the lookup only: no INSERT
+        self.assertEqual(result["newLeadsAdded"], 0)
+        self.assertEqual(result["duplicatesSkipped"], 1)
+        self.assertEqual(result["leads"][0]["id"], 7)
+        log.assert_not_called()
+
+    async def test_manual_save_of_mixed_list_adds_only_the_unsaved_lead(self):
+        # The saved lead has nothing to match on but its id.
+        self.conn.fetchrow.side_effect = [
+            {"id": 7, "name": "Saved", "division": "ISD"},
+            None,
+            {"id": 8, "company": "New", "division": "ISD"},
+        ]
+        result, log = await self.save(Lead(id=7, name="Saved", division="ISD"), Lead(company="New", division="ISD"))
+
+        self.assertEqual(self.conn.fetchrow.await_args_list[0].args, ("SELECT * FROM public.leads WHERE id = $1", 7))
+        self.assertEqual([lead["id"] for lead in result["leads"]], [7, 8])
+        self.assertEqual(result["newLeadIds"], [8])
+        self.assertEqual(log.call_args.kwargs["metadata"]["leadIds"], [8])
+
+    async def test_manual_save_reports_a_failed_insert(self):
+        self.conn.fetchrow.side_effect = [None, RuntimeError("insert failed")]
+        with self.assertRaises(HTTPException) as caught:
+            await self.save(Lead(company="Example", division="ISD"))
+        self.assertEqual(caught.exception.status_code, 500)
+        self.conn.transaction.assert_called_once()
 
 
 if __name__ == "__main__":

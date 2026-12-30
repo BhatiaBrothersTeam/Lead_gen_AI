@@ -149,26 +149,30 @@ async def filter_existing_leads(request: LeadsRequest):
 @router.post("/api/save-leads", dependencies=[LEADS_SAVE])
 async def save_leads(request: LeadsRequest, http_request: Request):
     """
-    Saves a batch of leads directly into the database.
+    Saves a batch of leads. Leads already in the database are not added again;
+    only their empty fields are filled in.
     """
     try:
         # Convert pydantic models to dictionaries
         leads_dict = [l.model_dump(by_alias=True) for l in request.leads]
-        res = await db_service.save_leads_directly(leads_dict)
+        res = await db_service.save_or_update_leads(leads_dict)
 
-        lead_ids = [l.get("id") for l in res.get("leads", []) if l.get("id") is not None]
-        _log_activity(
-            http_request,
-            "lead.created",
-            entity_type="lead",
-            entity_id=lead_ids[0] if len(lead_ids) == 1 else None,
-            metadata={
-                "count": len(lead_ids),
-                "leadIds": lead_ids[:MAX_LOGGED_IDS],
-                "divisions": sorted({(l.get("division") or "Not Specified") for l in leads_dict}),
-            },
-        )
-        return res
+        new_ids = res["newLeadIds"]
+        if new_ids or res["existingLeadsUpdated"]:
+            _log_activity(
+                http_request,
+                "lead.created" if new_ids else "lead.updated",
+                entity_type="lead",
+                entity_id=new_ids[0] if len(new_ids) == 1 else None,
+                metadata={
+                    "count": len(new_ids),
+                    "leadIds": new_ids[:MAX_LOGGED_IDS],
+                    "existingLeadsUpdated": res["existingLeadsUpdated"],
+                    "duplicatesSkipped": res["duplicatesSkipped"],
+                    "divisions": sorted({(l.get("division") or "Not Specified") for l in leads_dict}),
+                },
+            )
+        return {"success": True, "count": len(res["leads"]), **res}
     except Exception as e:
         logger.error(f"Error saving leads: {e}")
         raise HTTPException(status_code=500, detail="Failed to save leads")

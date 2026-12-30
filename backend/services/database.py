@@ -173,66 +173,16 @@ async def filter_existing_leads(leads: List[Dict[str, Any]]) -> List[Dict[str, A
     return unique_leads
 
 
-async def save_leads_directly(leads: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """
-    Directly appends leads to the public.leads table without deduplication.
-    """
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        # Ensure table is initialized
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS public.leads (
-                id SERIAL PRIMARY KEY,
-                name text,
-                title text,
-                company text,
-                email text,
-                phone text,
-                website text,
-                location text,
-                linkedin text,
-                segment text,
-                priority text,
-                channel text,
-                division text NOT NULL DEFAULT 'Not Specified',
-                created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
-                verified boolean DEFAULT true
-            )
-        """)
-
-        query = """
-            INSERT INTO public.leads(name, title, company, email, phone, website, location, linkedin, segment, priority, channel, division, verified)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
-            RETURNING *
-        """
-        processed_leads = []
-        for lead in leads:
-            row = await conn.fetchrow(
-                query,
-                lead.get("name"),
-                lead.get("title"),
-                lead.get("company"),
-                lead.get("email"),
-                lead.get("phone"),
-                lead.get("website"),
-                lead.get("location"),
-                lead.get("linkedIn") or lead.get("linkedin"),
-                lead.get("segment"),
-                lead.get("priority"),
-                lead.get("channel"),
-                (lead.get("division") or "").strip() or "Not Specified"
-            )
-            processed_leads.append(serialize_db_lead(dict(row)))
-            
-    return {"success": True, "count": len(leads), "leads": processed_leads}
-
-
-
 async def save_or_update_leads(leads: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Saves a batch of leads to PostgreSQL, applying deduplication and updating missing fields.
+
+    A lead that already has an id is matched on it; otherwise a lead matches an
+    existing one in the same division by company, email or website. The batch is
+    all-or-nothing: any database error rolls it back and is raised. "leads" holds
+    one stored row per input lead, in the same order.
     """
-    new_leads_added = 0
+    new_lead_ids = []
     existing_leads_updated = 0
     duplicates_skipped = 0
     processed_leads = []
@@ -260,120 +210,113 @@ async def save_or_update_leads(leads: List[Dict[str, Any]]) -> Dict[str, Any]:
             )
         """)
 
-        for lead in leads:
-            match_conditions = []
-            params = []
+        async with conn.transaction():
+            for lead in leads:
+                match_conditions = []
+                params = []
 
-            company = lead.get("company")
-            email = lead.get("email")
-            website = lead.get("website")
-            division = (lead.get("division") or "").strip() or "Not Specified"
+                company = lead.get("company")
+                email = lead.get("email")
+                website = lead.get("website")
+                division = (lead.get("division") or "").strip() or "Not Specified"
 
-            if company and company.strip() != "":
-                params.append(company.strip())
-                match_conditions.append(f"(company IS NOT NULL AND LOWER(company) = LOWER(${len(params)}))")
-            if email and email.strip() != "":
-                params.append(email.strip())
-                match_conditions.append(f"(email IS NOT NULL AND LOWER(email) = LOWER(${len(params)}))")
-            if website and website.strip() != "":
-                params.append(website.strip())
-                match_conditions.append(f"(website IS NOT NULL AND LOWER(website) = LOWER(${len(params)}))")
+                if company and company.strip() != "":
+                    params.append(company.strip())
+                    match_conditions.append(f"(company IS NOT NULL AND LOWER(company) = LOWER(${len(params)}))")
+                if email and email.strip() != "":
+                    params.append(email.strip())
+                    match_conditions.append(f"(email IS NOT NULL AND LOWER(email) = LOWER(${len(params)}))")
+                if website and website.strip() != "":
+                    params.append(website.strip())
+                    match_conditions.append(f"(website IS NOT NULL AND LOWER(website) = LOWER(${len(params)}))")
 
-            existing_record = None
-            if match_conditions:
-                params.append(division)
-                check_query = f"SELECT * FROM public.leads WHERE ({' OR '.join(match_conditions)}) AND LOWER(division) = LOWER(${len(params)}) LIMIT 1"
-                try:
+                existing_record = None
+                if lead.get("id") is not None:
+                    existing_record = await conn.fetchrow("SELECT * FROM public.leads WHERE id = $1", lead["id"])
+                if existing_record is None and match_conditions:
+                    params.append(division)
+                    check_query = f"SELECT * FROM public.leads WHERE ({' OR '.join(match_conditions)}) AND LOWER(division) = LOWER(${len(params)}) ORDER BY id LIMIT 1"
                     existing_record = await conn.fetchrow(check_query, *params)
-                except Exception as err:
-                    logger.error(f"Error querying duplicate leads in database: {err}")
 
-            if existing_record:
-                fields_to_update = []
-                schema_fields = [
-                    {"key": "name", "col": "name"},
-                    {"key": "title", "col": "title"},
-                    {"key": "company", "col": "company"},
-                    {"key": "email", "col": "email"},
-                    {"key": "phone", "col": "phone"},
-                    {"key": "website", "col": "website"},
-                    {"key": "location", "col": "location"},
-                    {"key": "linkedIn", "col": "linkedin"},
-                    {"key": "linkedin", "col": "linkedin"},
-                    {"key": "segment", "col": "segment"},
-                    {"key": "priority", "col": "priority"},
-                    {"key": "channel", "col": "channel"},
-                ]
+                if existing_record:
+                    fields_to_update = []
+                    schema_fields = [
+                        {"key": "name", "col": "name"},
+                        {"key": "title", "col": "title"},
+                        {"key": "company", "col": "company"},
+                        {"key": "email", "col": "email"},
+                        {"key": "phone", "col": "phone"},
+                        {"key": "website", "col": "website"},
+                        {"key": "location", "col": "location"},
+                        {"key": "linkedIn", "col": "linkedin"},
+                        {"key": "linkedin", "col": "linkedin"},
+                        {"key": "segment", "col": "segment"},
+                        {"key": "priority", "col": "priority"},
+                        {"key": "channel", "col": "channel"},
+                    ]
 
-                # Map asyncpg Record to dict
-                db_record_dict = dict(existing_record)
+                    # Map asyncpg Record to dict
+                    db_record_dict = dict(existing_record)
 
-                for field in schema_fields:
-                    db_val = db_record_dict.get(field["col"])
-                    input_val = lead.get(field["key"]) or lead.get(field["col"])
+                    for field in schema_fields:
+                        db_val = db_record_dict.get(field["col"])
+                        input_val = lead.get(field["key"]) or lead.get(field["col"])
 
-                    # Sync logic
-                    if (
-                        (db_val is None or str(db_val).strip() == "") and
-                        input_val and
-                        str(input_val).strip() != ""
-                    ):
-                        fields_to_update.append({"column": field["col"], "value": str(input_val).strip()})
+                        # Sync logic
+                        if (
+                            (db_val is None or str(db_val).strip() == "") and
+                            input_val and
+                            str(input_val).strip() != ""
+                        ):
+                            fields_to_update.append({"column": field["col"], "value": str(input_val).strip()})
 
-                # Avoid duplicate mapping updates for 'linkedin' column if both key names exist
-                unique_updates = []
-                seen_cols = set()
-                for upd in fields_to_update:
-                    if upd["column"] not in seen_cols:
-                        seen_cols.add(upd["column"])
-                        unique_updates.append(upd)
+                    # Avoid duplicate mapping updates for 'linkedin' column if both key names exist
+                    unique_updates = []
+                    seen_cols = set()
+                    for upd in fields_to_update:
+                        if upd["column"] not in seen_cols:
+                            seen_cols.add(upd["column"])
+                            unique_updates.append(upd)
 
-                if unique_updates:
-                    set_clauses = [f"{upd['column']} = ${idx + 2}" for idx, upd in enumerate(unique_updates)]
-                    update_params = [db_record_dict["id"]] + [upd["value"] for upd in unique_updates]
-                    update_query = f"UPDATE public.leads SET {', '.join(set_clauses)} WHERE id = $1 RETURNING *"
-                    
-                    try:
+                    if unique_updates:
+                        set_clauses = [f"{upd['column']} = ${idx + 2}" for idx, upd in enumerate(unique_updates)]
+                        update_params = [db_record_dict["id"]] + [upd["value"] for upd in unique_updates]
+                        update_query = f"UPDATE public.leads SET {', '.join(set_clauses)} WHERE id = $1 RETURNING *"
                         updated_row = await conn.fetchrow(update_query, *update_params)
                         existing_leads_updated += 1
                         processed_leads.append(serialize_db_lead(dict(updated_row)))
-                    except Exception as update_err:
-                        logger.error(f"Error partially updating lead ID {db_record_dict['id']}: {update_err}")
+                    else:
+                        duplicates_skipped += 1
                         processed_leads.append(serialize_db_lead(db_record_dict))
                 else:
-                    duplicates_skipped += 1
-                    processed_leads.append(serialize_db_lead(db_record_dict))
-            else:
-                # No duplicate, insert new
-                insert_query = """
-                    INSERT INTO public.leads (name, title, company, email, phone, website, location, linkedin, segment, priority, channel, division, verified)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
-                    RETURNING *
-                """
-                try:
+                    # No duplicate, insert new
+                    insert_query = """
+                        INSERT INTO public.leads (name, title, company, email, phone, website, location, linkedin, segment, priority, channel, division, verified)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
+                        RETURNING *
+                    """
                     inserted_row = await conn.fetchrow(
                         insert_query,
-                        lead.get("name") or "",
-                        lead.get("title") or "",
-                        lead.get("company") or "",
-                        lead.get("email") or "",
-                        lead.get("phone") or "",
-                        lead.get("website") or "",
-                        lead.get("location") or "",
-                        lead.get("linkedIn") or lead.get("linkedin") or "",
-                        lead.get("segment") or "",
-                        lead.get("priority") or "",
-                        lead.get("channel") or "",
+                        (lead.get("name") or "").strip(),
+                        (lead.get("title") or "").strip(),
+                        (lead.get("company") or "").strip(),
+                        (lead.get("email") or "").strip(),
+                        (lead.get("phone") or "").strip(),
+                        (lead.get("website") or "").strip(),
+                        (lead.get("location") or "").strip(),
+                        (lead.get("linkedIn") or lead.get("linkedin") or "").strip(),
+                        (lead.get("segment") or "").strip(),
+                        (lead.get("priority") or "").strip(),
+                        (lead.get("channel") or "").strip(),
                         division,
                     )
-                    new_leads_added += 1
+                    new_lead_ids.append(inserted_row["id"])
                     processed_leads.append(serialize_db_lead(dict(inserted_row)))
-                except Exception as insert_err:
-                    logger.error(f"Error inserting new lead: {insert_err}")
 
     return {
         "totalFound": len(leads),
-        "newLeadsAdded": new_leads_added,
+        "newLeadsAdded": len(new_lead_ids),
+        "newLeadIds": new_lead_ids,
         "existingLeadsUpdated": existing_leads_updated,
         "duplicatesSkipped": duplicates_skipped,
         "leads": processed_leads,

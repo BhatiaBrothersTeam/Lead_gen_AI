@@ -45,7 +45,7 @@ graph TD
    - **Google Apps Script Integration**: Connects with a custom Google Apps Script web app template (`bulk_mail_script.gs`) for one-click bulk email campaigns.
 
 4. **PostgreSQL Database Storage**:
-   - Generated leads are saved only when the user clicks **Save to database**. The save inserts displayed leads without deduplication against existing records.
+   - Generated leads are saved only when the user clicks **Save to database**. A lead already in the database (same division, and same company, email or website) is not added again; only its empty fields are filled in.
 
 ---
 

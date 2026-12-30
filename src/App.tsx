@@ -615,7 +615,11 @@ export default function App() {
           srNo: idx + 1,
         })));
       }
-      toast.success(`Saved ${data.count} leads to Database!`);
+      const alreadySaved = data.existingLeadsUpdated + data.duplicatesSkipped;
+      toast.success(
+        `New leads saved: ${data.newLeadsAdded}.` +
+        (alreadySaved ? ` Already in the database: ${alreadySaved}.` : "")
+      );
     } catch (error) {
       toast.error("Failed to save leads to Database.");
       console.error(error);

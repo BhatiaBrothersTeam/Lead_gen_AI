@@ -116,7 +116,7 @@ Cleans up generated leads by:
 * Enforcing correct phone/GCC-standard phone configurations.
 
 ### Saving leads
-Generated leads remain unsaved until the user clicks **Save to database**. The save inserts the displayed leads; it does not deduplicate them against existing database records. Save or export leads before refreshing or leaving the page.
+Generated leads remain unsaved until the user clicks **Save to database**. A lead already in the database (same division, and same company, email or website) is not added again; only its empty fields are filled in. Save or export leads before refreshing or leaving the page.
 
 ---
 
