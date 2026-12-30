@@ -38,6 +38,10 @@ Frontend build: `PORTAL_URL` (where signed-out users are sent) and
 `VITE_API_URL` (the backend). Without the backend settings above, every API
 route refuses access.
 
+Generated leads are not saved automatically. Use **Save to database** before
+refreshing or leaving the page; the save inserts the displayed leads without
+deduplicating against existing database records. Bulk email requires saved leads.
+
 ```powershell
 .\venv\Scripts\python.exe -m unittest backend.test_lead_division backend.test_access_control backend.test_secret_exposure backend.test_matchmaker_logic backend.test_matchmaker_flow backend.test_potential_leads -v
 npm run lint

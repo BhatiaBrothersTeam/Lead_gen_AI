@@ -283,19 +283,10 @@ async def generate_leads(input_data: GenerateLeadsInput, request: Request):
                 yield make_event("error", "All discovered leads failed validation checks.")
                 return
 
-            # Step 6: Save to database (Upserts & partial field matching)
-            yield make_event("saving", "Saving Leads...")
-            try:
-                for lead in validated_leads:
-                    lead["division"] = division
-                db_result = await db_service.save_or_update_leads(validated_leads)
-                logger.info(f"Database save completed: {db_result}")
-            except Exception as e:
-                logger.error(f"Database save failed: {e}")
-                yield make_event("error", f"Database save failed: {str(e)}")
-                return
+            for lead in validated_leads:
+                lead.pop("id", None)
+                lead["division"] = division
 
-            # One entry per run (not per lead): new and updated leads are counted.
             _log_activity(
                 request,
                 "leads.generated",
@@ -304,10 +295,7 @@ async def generate_leads(input_data: GenerateLeadsInput, request: Request):
                     "productName": product_name,
                     "brand": brand,
                     "division": division,
-                    "totalFound": db_result.get("totalFound") or 0,
-                    "newLeadsAdded": db_result.get("newLeadsAdded") or 0,
-                    "existingLeadsUpdated": db_result.get("existingLeadsUpdated") or 0,
-                    "duplicatesSkipped": db_result.get("duplicatesSkipped") or 0,
+                    "totalFound": len(validated_leads),
                 },
             )
 
@@ -315,13 +303,8 @@ async def generate_leads(input_data: GenerateLeadsInput, request: Request):
             yield make_event(
                 "completed", 
                 "Leads generation completed successfully!",
-                leads=db_result.get("leads") or [],
-                stats={
-                    "totalFound": db_result.get("totalFound") or 0,
-                    "newLeadsAdded": db_result.get("newLeadsAdded") or 0,
-                    "existingLeadsUpdated": db_result.get("existingLeadsUpdated") or 0,
-                    "duplicatesSkipped": db_result.get("duplicatesSkipped") or 0,
-                }
+                leads=validated_leads,
+                stats={"totalFound": len(validated_leads)}
             )
 
         except Exception as e:

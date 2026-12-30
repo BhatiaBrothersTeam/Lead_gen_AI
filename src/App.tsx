@@ -594,7 +594,7 @@ export default function App() {
   };
 
   const saveToDatabase = async () => {
-    if (leads.length === 0) return;
+    if (leads.length === 0 || leads.every(lead => lead.id != null)) return;
     setSavingDB(true);
     try {
       const response = await fetch(`${API_BASE_URL}/api/save-leads`, {
@@ -609,7 +609,11 @@ export default function App() {
       if (!response.ok) throw new Error("Database save failed");
       const data = await response.json();
       if (data.leads) {
-        setLeads(data.leads.map((l: any, idx: number) => ({ ...l, srNo: idx + 1 })));
+        setLeads(data.leads.map((l: any, idx: number) => ({
+          ...l,
+          linkedIn: l.linkedIn || l.linkedin || "",
+          srNo: idx + 1,
+        })));
       }
       toast.success(`Saved ${data.count} leads to Database!`);
     } catch (error) {

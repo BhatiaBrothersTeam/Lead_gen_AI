@@ -3,6 +3,7 @@
 // never calls an AI provider directly.
 
 export interface Lead {
+  id?: number;
   srNo: number;
   name: string;
   title: string;

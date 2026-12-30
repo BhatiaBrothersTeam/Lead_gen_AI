@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from backend.api.routes import leads as routes
-from backend.models.lead_models import GenerateLeadsInput, Lead
+from backend.models.lead_models import GenerateLeadsInput, Lead, LeadsRequest
 from backend.services import database
 
 
@@ -79,25 +79,35 @@ class LeadDivisionTests(unittest.IsolatedAsyncioTestCase):
         result = await database.filter_existing_leads([same_division, other_division])
         self.assertEqual(result, [other_division])
 
-    async def test_pipeline_attaches_input_division_before_saving(self):
+    async def test_pipeline_returns_unsaved_leads_with_input_division(self):
         for raw_division, expected in [(" ISD ", "ISD"), (None, "Not Specified"), ("  ", "Not Specified")]:
             with self.subTest(division=raw_division):
-                generated_lead = {"company": "Example", "division": "AI guess"}
-                save = AsyncMock(return_value={"leads": [{"company": "Example", "division": expected}]})
+                generated_lead = {"id": 99, "company": "Example", "division": "AI guess"}
                 with (
                     patch.object(routes, "analyze_product", AsyncMock(return_value={"searchKeywords": ["supplier"]})),
                     patch.object(routes, "discover_companies", AsyncMock(return_value=[{"url": "example.com"}])),
                     patch.object(routes, "extract_leads", AsyncMock(return_value=[generated_lead])),
                     patch.object(routes, "enrich_leads", AsyncMock(return_value=[generated_lead])),
                     patch.object(routes, "validate_leads", return_value=[generated_lead]),
-                    patch.object(database, "save_or_update_leads", save),
-                    patch.object(routes, "_log_activity"),  # the Staff Portal activity log isn't under test here
+                    patch.object(routes, "_log_activity"),
                 ):
                     response = await routes.generate_leads(GenerateLeadsInput(productName="Pump", division=raw_division), MagicMock())
                     events = [json.loads(chunk.removeprefix("data: ")) async for chunk in response.body_iterator]
-                save.assert_awaited_once_with([{"company": "Example", "division": expected}])
+                database.get_pool.assert_not_awaited()
+                self.assertNotIn("saving", [event["status"] for event in events])
                 self.assertEqual(events[-1]["status"], "completed")
-                self.assertEqual(events[-1]["leads"][0]["division"], expected)
+                self.assertEqual(events[-1]["leads"], [{"company": "Example", "division": expected}])
+                self.assertEqual(events[-1]["stats"], {"totalFound": 1})
+
+    async def test_manual_save_inserts_generated_leads(self):
+        self.conn.fetchrow.return_value = {"id": 1, "company": "Example", "division": "ISD"}
+        request = LeadsRequest(leads=[Lead(company="Example", division="ISD")])
+        with patch.object(routes, "_log_activity"):
+            result = await routes.save_leads(request, MagicMock())
+
+        self.assertIn("INSERT INTO public.leads", self.conn.fetchrow.await_args.args[0])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["leads"][0]["id"], 1)
 
 
 if __name__ == "__main__":

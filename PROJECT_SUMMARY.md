@@ -17,8 +17,8 @@ graph TD
     C -->|Aggregate Websites & Map Listings| D[Stage 3: Lead Extraction via Claude]
     D -->|Identify Missing Fields| E[Stage 4: Lead Enrichment via Google Search]
     E -->|Clean & Sanitize| F[Stage 5: Lead Validation]
-    F -->|Deduplicate & Partially Update| G[(PostgreSQL Database)]
-    G --> H[Export to Excel]
+    F --> H[Interactive Leads and Excel Export]
+    H -->|Save to database| G[(PostgreSQL Database)]
     H --> I[Stage 6: Email Outreach Sandbox]
     I -->|Gmail Mailto / Apps Script| J[Bulk Outreach Campaign]
 ```
@@ -45,7 +45,7 @@ graph TD
    - **Google Apps Script Integration**: Connects with a custom Google Apps Script web app template (`bulk_mail_script.gs`) for one-click bulk email campaigns.
 
 4. **PostgreSQL Database Storage**:
-   - Saves leads with smart deduplication. If a contact matches an existing company, email, or website in the database, it performs partial updates (fills in missing columns) instead of creating duplicate records.
+   - Generated leads are saved only when the user clicks **Save to database**. The save inserts displayed leads without deduplication against existing records.
 
 ---
 

@@ -210,10 +210,8 @@ export function GenerateLeads({ leads, setLeads, selectedLeads, setSelectedLeads
   const [progressStatus, setProgressStatus] = useState<string>("");
   const [generationStats, setGenerationStats] = useState<{
     totalFound: number;
-    newLeadsAdded: number;
-    existingLeadsUpdated: number;
-    duplicatesSkipped: number;
   } | null>(null);
+  const allLeadsSaved = leads.length > 0 && leads.every(lead => lead.id != null);
   const [showRefresh, setShowRefresh] = useState(leads.length > 0);
   const [manualInput, setManualInput] = useState({ division: "", productName: "", brand: "", productDescription: "" });
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -426,7 +424,7 @@ export function GenerateLeads({ leads, setLeads, selectedLeads, setSelectedLeads
                   setLeads(event.leads.map((l: any, idx: number) => ({ ...l, srNo: idx + 1 })));
                   setGenerationStats(event.stats);
                   setShowRefresh(true);
-                  toast.success(`Generated ${event.leads.length} verified leads successfully!`);
+                  toast.success(`Generated ${event.leads.length} leads. Save them to the database when ready.`);
                 } else {
                   setProgressStatus(event.message);
                 }
@@ -496,7 +494,7 @@ export function GenerateLeads({ leads, setLeads, selectedLeads, setSelectedLeads
       const indexedLeads = allLeads.map((lead, index) => ({ ...lead, srNo: index + 1 }));
       setLeads(indexedLeads);
       setShowRefresh(true);
-      toast.success(`Generated ${indexedLeads.length} leads from file!`);
+      toast.success(`Generated ${indexedLeads.length} leads from file. Save them to the database when ready.`);
     } catch (error) {
       toast.error("Failed to process file. Ensure it's a valid Excel file.");
     } finally {
@@ -717,22 +715,14 @@ export function GenerateLeads({ leads, setLeads, selectedLeads, setSelectedLeads
                 <div className="flex items-center gap-1.5 text-[12px] font-bold text-[#111118]">
                   <Sparkles className="w-4 h-4 text-[#6B2BFF]" /> Generation Summary
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   <div className="p-2.5 bg-white rounded-lg border border-[#EDEDF4] shadow-sm">
                     <p className="text-[10px] font-bold text-[#8A8AA3] uppercase tracking-wider">Leads Found</p>
                     <p className="text-lg font-extrabold text-[#111118] mt-0.5">{generationStats.totalFound}</p>
                   </div>
-                  <div className="p-2.5 bg-green-50/50 rounded-lg border border-green-100 shadow-sm">
-                    <p className="text-[10px] font-bold text-green-600 uppercase tracking-wider">New Leads</p>
-                    <p className="text-lg font-extrabold text-green-700 mt-0.5">{generationStats.newLeadsAdded}</p>
-                  </div>
-                  <div className="p-2.5 bg-blue-50/50 rounded-lg border border-blue-100 shadow-sm">
-                    <p className="text-[10px] font-bold text-blue-600 uppercase tracking-wider">Updated</p>
-                    <p className="text-lg font-extrabold text-blue-700 mt-0.5">{generationStats.existingLeadsUpdated}</p>
-                  </div>
-                  <div className="p-2.5 bg-amber-50/50 rounded-lg border border-amber-100 shadow-sm">
-                    <p className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Skipped</p>
-                    <p className="text-lg font-extrabold text-amber-700 mt-0.5">{generationStats.duplicatesSkipped}</p>
+                  <div className="p-2.5 bg-white rounded-lg border border-[#EDEDF4] shadow-sm">
+                    <p className="text-[10px] font-bold text-[#8A8AA3] uppercase tracking-wider">Database</p>
+                    <p className="text-sm font-bold text-[#111118] mt-0.5">{allLeadsSaved ? "Saved" : "Not saved"}</p>
                   </div>
                 </div>
               </div>
@@ -889,8 +879,8 @@ export function GenerateLeads({ leads, setLeads, selectedLeads, setSelectedLeads
                 <Trash2 className="w-3.5 h-3.5" /> Remove
               </Button>
               {can("leads.save") && (
-              <Button onClick={saveToDatabase} disabled={savingDB} variant="outline" className="h-8 shadow-sm text-[12px] font-semibold border-[#E5E5EB] text-[#111118] hover:bg-[#F4F4F8] hover:text-[#111118] gap-1.5">
-                {savingDB ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />} Save to database
+              <Button onClick={saveToDatabase} disabled={savingDB || allLeadsSaved} variant="outline" className="h-8 shadow-sm text-[12px] font-semibold border-[#E5E5EB] text-[#111118] hover:bg-[#F4F4F8] hover:text-[#111118] gap-1.5">
+                {savingDB ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />} {allLeadsSaved ? "Saved to database" : "Save to database"}
               </Button>
               )}
               {can("leads.export") && (
@@ -968,9 +958,9 @@ export function GenerateLeads({ leads, setLeads, selectedLeads, setSelectedLeads
               {leads.length > 0 && (
                 <>
                   {can("leads.save") && (
-                  <button onClick={saveToDatabase} disabled={savingDB} className="text-[12px] font-semibold text-[#5A5A6D] hover:text-[#111118] flex items-center gap-1.5 transition-colors px-2">
+                  <button onClick={saveToDatabase} disabled={savingDB || allLeadsSaved} className="text-[12px] font-semibold text-[#5A5A6D] hover:text-[#111118] flex items-center gap-1.5 transition-colors px-2 disabled:opacity-50 disabled:cursor-not-allowed">
                     {savingDB ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Database className="w-3.5 h-3.5" />}
-                    Save to database
+                    {allLeadsSaved ? "Saved to database" : "Save to database"}
                   </button>
                   )}
                   {can("leads.export") && (

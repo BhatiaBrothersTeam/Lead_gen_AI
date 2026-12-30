@@ -81,7 +81,7 @@ Lead_Generation_Agent/
 
 ---
 
-## ⚡ The 6-Stage Lead Generation Pipeline
+## ⚡ The Lead Generation Pipeline
 
 When a user initiates lead generation (either through the target parameters dropdown or a bulk file upload), the backend initiates a Server-Sent Events stream that processes the leads through the following stages:
 
@@ -92,8 +92,8 @@ graph TD
     C -->|Websites & Places Listings| D[Stage 3: Lead Extraction]
     D -->|Initial Contact & Profile Details| E[Stage 4: Deep Enrichment]
     E -->|Enriched Phone & Mail data| F[Stage 5: Validation & Filtering]
-    F -->|Sanitized Valid Leads| G[Stage 6: PostgreSQL Deduplication]
-    G --> H[Interactive Grid UI & Excel Export]
+    F -->|Sanitized Valid Leads| H[Interactive Grid UI & Excel Export]
+    H -->|Save to database| G[PostgreSQL Save]
     H --> I[Outreach Sandbox: Custom Mails & Apps Script Campaigns]
 ```
 
@@ -110,13 +110,13 @@ Takes the search text and snippets and parses them into structured JSON schemas.
 For contacts with missing fields (such as missing email, LinkedIn profile, or phone number), the backend runs secondary search engine queries targeting the parsed domains to extract the remaining contact info.
 
 ### 5. Validation & Filtering
-Cleans up the database records by:
+Cleans up generated leads by:
 * Checking domain formatting.
 * Filtering out generic/placeholder data (e.g., `test.com`, `example.com`, `admin@domain.com`).
 * Enforcing correct phone/GCC-standard phone configurations.
 
-### 6. Deduplication & Save
-Upserts records into PostgreSQL. If a lead matches an existing record's website or email, the database is partially updated with the newer/previously missing info instead of generating duplicate entries.
+### Saving leads
+Generated leads remain unsaved until the user clicks **Save to database**. The save inserts the displayed leads; it does not deduplicate them against existing database records. Save or export leads before refreshing or leaving the page.
 
 ---
 
